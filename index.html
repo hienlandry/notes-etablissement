@@ -8,7 +8,7 @@ input,select,textarea{font:inherit;border:1px solid #c5d1ca;border-radius:7px;pa
 th,td{border:1px solid #c5d1ca;padding:3px 4px;text-align:left;font-size:13px}td input{width:42px;padding:8px 2px;text-align:center}input.bad{border:2px solid #b3261e}
 .mut{color:#52665d;font-size:13px}.ok{color:#1d7a46;font-weight:700}.msg{color:#b3261e;font-weight:700}.code{font:700 18px monospace;letter-spacing:1px}#net{float:right;font-size:12px}
 @media print{header,.np{display:none!important}body{background:#fff}main{max-width:none;padding:0}th,td{font-size:12px;border-color:#000}}
-</style></head><body><header><span id="net"></span><h1 id="h1">Notes du lycée</h1><p id="h2">Saisie et transmission des notes</p></header><main id="m"></main>
+.env{color:#1d7a46;font-weight:700}</style></head><body><header><span id="net"></span><h1 id="h1">Notes du lycée</h1><p id="h2">Saisie et transmission des notes</p></header><main id="m"></main>
 <script>
 "use strict";
 const URL_="https://weiuzyvrvppwhridfiit.supabase.co",KEY="sb_publishable_fGT2X_4YUYmF3KrN3AjUcQ_gf7Bgem3";
@@ -38,8 +38,8 @@ async function pull(){
   if(p.raz!==undefined&&p.raz!==j.raz)Object.keys(S.f||{}).forEach(k=>{if(k.startsWith(p.id+"|"))delete S.f[k];});p.raz=j.raz;
   p.data=j;p.annee=j.annee;
   (j.feuilles||[]).forEach(f=>{const s=sheet(f.classe,f.trim);
-    if(f.envoye){s.queued=false;s.dirty=false;}
-    if(!s.dirty){s.nb=f.nb;s.notes={};f.lignes.forEach(l=>s.notes[l.id]=l.v.slice());}});
+    if(!s.dirty){s.nb=f.nb;s.notes={};f.lignes.forEach(l=>s.notes[l.id]=l.v.slice());}
+    else if(f.envoye){s.nb=Math.max(s.nb,f.nb);f.lignes.forEach(l=>{const n=s.notes[l.id]||(s.notes[l.id]=["","","",""]);l.v.forEach((v,j)=>{if(v)n[j]=v;});});}});
   keep();return true;
 }
 async function flush(){
@@ -58,10 +58,12 @@ async function flush(){
 }
 const valid=v=>v===""||(/^\d{1,2}([.,]\d{1,2})?$/.test(v)&&parseFloat(v.replace(",","."))<=20);
 const cols=nb=>[...Array(nb).keys()].map(j=>["D"+(j+1),j]).concat([["Compo",3]]);
-function entry(cl,s,locked){
+const sentVal=(f,id,j)=>f&&f.envoye?((f.lignes.find(l=>l.id===id)||{v:[]}).v[j]||""):"";
+const closed=f=>!!(f&&f.envoye&&f.lignes.some(l=>l.v[3]));
+function entry(cl,s,locked,f){
   const C_=cols(s.nb);
-  return '<div class="tw"><table><tr><th>N°</th><th>Nom et prénom(s)</th><th>S.</th>'+C_.map(c=>`<th>${c[0]}</th>`).join("")+'</tr>'+cl.eleves.map((e,r)=>`<tr><td>${r+1}</td><td>${esc(e.n)}</td><td>${esc(e.s)}</td>`+C_.map(([n,j])=>{const v=(s.notes[e.id]||[])[j]||"";
-    return locked?`<td>${esc(v)}</td>`:`<td><input inputmode="decimal" maxlength="5" aria-label="${n} ${esc(e.n)}" data-e="${esc(e.id)}" data-j="${j}" value="${esc(v)}" class="${valid(v)?"":"bad"}"></td>`;}).join("")+'</tr>').join("")+'</table></div>';
+  return '<div class="tw"><table><tr><th>N°</th><th>Nom et prénom(s)</th><th>S.</th>'+C_.map(c=>`<th>${c[0]}</th>`).join("")+'</tr>'+cl.eleves.map((e,r)=>`<tr><td>${r+1}</td><td>${esc(e.n)}</td><td>${esc(e.s)}</td>`+C_.map(([n,j])=>{const old=sentVal(f,e.id,j),v=old||(closed(f)?"":(s.notes[e.id]||[])[j]||"");
+    return old?`<td class="env">${esc(old)}</td>`:locked?`<td>${esc(v)}</td>`:`<td><input inputmode="decimal" maxlength="5" aria-label="${n} ${esc(e.n)}" data-e="${esc(e.id)}" data-j="${j}" value="${esc(v)}" class="${valid(v)?"":"bad"}"></td>`;}).join("")+'</tr>').join("")+'</table></div>';
 }
 /* ---------- releve (chef) ---------- */
 const info=f=>({top:[C.ecole.nom,"Année scolaire "+f.annee,"RELEVÉ DE NOTES DU "+ORD[f.trim-1]+" TRIMESTRE","Classe : "+f.classe,"Prof : "+f.prof,"Matière : "+f.matiere],
@@ -146,17 +148,20 @@ function draw(){
   else if(V.p==="classes")h=back("home","Accueil")+'<h2>Vos classes</h2><div class="list">'+(pr.data.classes.map(c=>`<button data-cl="${c.id}">${esc(c.nom)} · ${c.eleves.length} élèves</button>`).join("")||'<p class="box">Aucune classe ne vous est encore attribuée.</p>')+'</div><p class="np"><button data-go="sync">Actualiser</button></p>';
   else if(V.p==="saisie"){const cl=pr.data.classes.find(c=>c.id===V.c);
     if(!cl){V.p="classes";return draw();}
-    const s=sheet(V.c,V.t),f=server(V.c,V.t),sent=f&&f.envoye,locked=sent||s.queued;
+    const s=sheet(V.c,V.t),f=server(V.c,V.t),sent=f&&f.envoye,locked=s.queued,min=sent?f.nb:1;
+    if(s.nb<min)s.nb=min;
+    const open=!closed(f)&&cl.eleves.some(e=>cols(s.nb).some(([n,j])=>!sentVal(f,e.id,j)));
     h=back("classes","Vos classes")+`<h2>${esc(cl.nom)} · ${esc(pr.data.matiere)}</h2>`+tri()
-    +(locked?'':'<div class="row">Nombre de devoirs : '+[1,2,3].map(x=>`<button data-nb="${x}" class="${s.nb===x?"on":""}">${x}</button>`).join("")+'</div>')
-    +entry(cl,s,locked)
-    +(sent?'<p class="ok">Envoyé au chef d’établissement. Notes verrouillées.</p>':s.queued?'<p class="ok">Validé. L’envoi partira dès le retour de la connexion : gardez ce téléphone et ouvrez l’application une fois connecté.</p><button data-do="cancel">Annuler et corriger</button>'
-    :'<p class="mut">Vos notes sont gardées sur ce téléphone pendant la saisie.</p>'+(V.ask?`<div class="box"><p>${esc(V.ask)}</p><button class="p" data-do="send">Oui, valider</button> <button data-do="no">Continuer la saisie</button></div>`:'<button class="p" data-do="val">Valider</button>'));
+    +(locked||closed(f)?'':'<div class="row">Nombre de devoirs : '+[1,2,3].map(x=>`<button data-nb="${x}" class="${s.nb===x?"on":""}" ${x<min?"disabled":""}>${x}</button>`).join("")+'</div>')
+    +entry(cl,s,locked||closed(f),f)
+    +(closed(f)?'<p class="ok">Composition envoyée : la fiche est verrouillée. Pour corriger, adressez-vous au chef d’établissement.</p>':sent?'<p class="ok">Notes en vert : envoyées au chef d’établissement et verrouillées.'+(open&&!locked?' Vous pouvez saisir les suivantes dans les cases vides.':'')+'</p>':'')
+    +(s.queued?'<p class="ok">Validé. L’envoi partira dès le retour de la connexion : gardez ce téléphone et ouvrez l’application une fois connecté.</p><button data-do="cancel">Annuler et corriger</button>'
+    :!open?'':'<p class="mut">Vos notes sont gardées sur ce téléphone pendant la saisie. Envoyez quand vous voulez : après chaque évaluation, ou tout à la fin.</p>'+(V.ask?`<div class="box"><p>${esc(V.ask)}</p><button class="p" data-do="send">Oui, valider</button> <button data-do="no">Continuer la saisie</button></div>`:'<button class="p" data-do="val">Valider</button>'));
   }else if(V.p==="lic")h=back("home","Accueil")+'<div class="box"><h2>Chef d’établissement</h2><label for="lic">Code de l’établissement (12 caractères)</label><input id="lic" class="w code" maxlength="16" autocapitalize="characters"><button class="p" data-do="lic">Entrer</button></div>';
   else if(V.p==="activer")h=back("out_chef","Retour")+'<div class="box"><h2>Première utilisation</h2><label for="en">Nom de l’établissement</label><input id="en" class="w" maxlength="80" placeholder="Lycée municipal de …"><label for="an">Année scolaire</label><input id="an" class="w" value="2026-2027"><button class="p" data-do="activer">Créer</button></div>';
   else if(V.p==="chef"){const e=C.ecole;
     h=back("home","Accueil")+`<div class="box">Code à donner aux professeurs : <span class="code">${esc(e.code)}</span><br><span class="mut">Année ${esc(e.annee)} · abonnement jusqu’au ${new Date(e.expire).toLocaleDateString("fr-FR")}</span></div>
-    <div class="list"><button data-go="recu">Notes reçues (${C.feuilles.length})</button><button data-go="classesC">Classes et listes d’élèves (${C.classes.length})</button><button data-go="profsC">Professeurs et codes (${C.profs.length})</button><button data-go="param">Nom et année scolaire</button></div>${e.code==="DEMO26"?'<div class="box"><p><b>Démonstration</b> : n’utilisez que des noms fictifs.</p><button class="d" data-do="raz">Remettre la démonstration à zéro</button></div>':""}<p><button data-go="out_chef">Se déconnecter</button></p>`;
+    <div class="list"><button data-go="recu">Notes reçues (${C.feuilles.filter(f=>f.annee===C.ecole.annee).length})</button><button data-go="classesC">Classes et listes d’élèves (${C.classes.length})</button><button data-go="profsC">Professeurs et codes (${C.profs.length})</button><button data-go="param">Nom et année scolaire</button></div>${e.code==="DEMO26"?'<div class="box"><p><b>Démonstration</b> : n’utilisez que des noms fictifs.</p><button class="d" data-do="raz">Remettre la démonstration à zéro</button></div>':""}<p><button data-go="out_chef">Se déconnecter</button></p>`;
   }else if(V.p==="param")h=back("chef","Retour")+`<div class="box"><label for="en">Nom</label><input id="en" class="w" value="${esc(C.ecole.nom)}"><label for="an">Année scolaire</label><input id="an" class="w" value="${esc(C.ecole.annee)}"><button class="p" data-do="maj">Enregistrer</button></div>`;
   else if(V.p==="classesC"){
     h=back("chef","Retour")+'<h2>Importer une liste</h2><div class="box"><label for="file">Fichier Word (.docx) avec un tableau : Nom et prénom(s), Sexe</label><input id="file" type="file" class="w" accept=".docx"><p class="mut">Ou collez un élève par ligne, suivi de F ou M.</p><textarea id="txt" class="w" rows="3"></textarea><button data-do="text">Lire la liste collée</button></div>';
@@ -169,7 +174,7 @@ function draw(){
     const L=C.feuilles.filter(f=>f.trim===V.t&&f.annee===C.ecole.annee);
     const missing=[];C.profs.forEach(p=>p.classes.forEach(id=>{const c=C.classes.find(c=>c.id===id);if(c&&!L.some(f=>f.classe===c.nom&&f.matiere===p.matiere))missing.push(c.nom+" · "+p.matiere+" · "+p.nom);}));
     h=back("chef","Retour")+'<h2>Notes reçues</h2>'+tri()+'<div class="row"><button data-go="reload">Actualiser</button>'+(L.length?'<button class="p" data-do="all">Tout en un fichier Word</button>':'')+'</div><div class="list">'
-    +L.map(f=>`<button data-open="${f.id}"><b>${esc(f.classe)} · ${esc(f.matiere)}</b><br><span class="mut">${esc(f.prof)} · reçu le ${new Date(f.envoye).toLocaleString("fr-FR")}</span></button>`).join("")+'</div>'
+    +L.map(f=>`<button data-open="${f.id}"><b>${esc(f.classe)} · ${esc(f.matiere)}</b><br><span class="mut">Reçu : ${[...Array(f.nb).keys()].map(j=>["Devoir "+(j+1),j]).concat([["Compo",3]]).filter(([n,j])=>f.lignes.some(l=>l.v[j])).map(c=>c[0]).join(", ")}<br>${esc(f.prof)} · reçu le ${new Date(f.envoye).toLocaleString("fr-FR")}</span></button>`).join("")+'</div>'
     +(missing.length?'<h3>En attente</h3>'+missing.map(x=>`<div class="mut">${esc(x)}</div>`).join(""):L.length?'':'<p class="box">Aucune note reçue pour ce trimestre.</p>');
   }else if(V.p==="voir"){const f=C.feuilles.find(f=>f.id===V.f);
     if(!f){V.p="recu";return draw();}
@@ -216,10 +221,11 @@ M.addEventListener("click",async e=>{
       case"ecole":await loadEcole($("ec").value);break;
       case"login":{S.prof={id:V.id,pin:$("pin").value.trim().toUpperCase()};const j=await api("prof",{id:S.prof.id,pin:S.prof.pin});
         if(!j.ok){msg=j.msg;S.prof=null;}else{S.prof.data=j;S.prof.annee=j.annee;await pull();V={p:"classes",prof:true,t:1};}break;}
-      case"val":{const cl=P().data.classes.find(c=>c.id===V.c),s=sheet(V.c,V.t);let empty=0,bad=0,total=0;
-        cl.eleves.forEach(el=>cols(s.nb).forEach(([n,j])=>{total++;const v=(s.notes[el.id]||[])[j]||"";if(!v)empty++;else if(!valid(v))bad++;}));
-        if(bad)msg="Corrigez les notes encadrées en rouge (de 0 à 20).";else if(empty===total)msg="Saisissez au moins une note.";
-        else V.ask=(empty?empty+" case(s) vide(s). ":"")+"Après validation, vous ne pourrez plus modifier ces notes. Valider ?";break;}
+      case"val":{const cl=P().data.classes.find(c=>c.id===V.c),s=sheet(V.c,V.t),f=server(V.c,V.t);let empty=0,bad=0,add=0;
+        cl.eleves.forEach(el=>cols(s.nb).forEach(([n,j])=>{if(sentVal(f,el.id,j))return;const v=(s.notes[el.id]||[])[j]||"";if(!v)empty++;else if(!valid(v))bad++;else add++;}));
+        if(bad)msg="Corrigez les notes encadrées en rouge (de 0 à 20).";else if(!add)msg="Saisissez au moins une nouvelle note.";
+        else{const compo=cl.eleves.some(el=>!sentVal(f,el.id,3)&&(s.notes[el.id]||[])[3]);
+        V.ask=(compo?"ATTENTION : la composition est incluse, toute la fiche sera verrouillée après l’envoi. ":"")+add+" note(s) à envoyer. Une fois envoyées, elles ne pourront plus être modifiées."+(empty&&!compo?" Les "+empty+" case(s) vide(s) resteront ouvertes pour plus tard.":empty?" Il reste "+empty+" case(s) vide(s).":"")+" Valider ?";}break;}
       case"send":{const s=sheet(V.c,V.t);s.queued=true;s.dirty=true;keep();V.ask="";draw();await flush();break;}
       case"cancel":sheet(V.c,V.t).queued=false;keep();break;
       case"no":V.ask="";break;

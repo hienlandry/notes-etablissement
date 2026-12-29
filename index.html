@@ -1,0 +1,244 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Notes du lycée</title><style>
+body{margin:0;background:#f1f4f2;color:#14261f;font:16px/1.45 system-ui,sans-serif}header{background:#14503c;color:#fff;padding:14px 16px}header h1{margin:0;font-size:20px}header p{margin:2px 0 0;font-size:13px}
+main{max-width:720px;margin:auto;padding:12px 14px 50px}h2{font-size:18px;margin:14px 0 8px}h3{font-size:16px;margin:16px 0 6px}
+button{font:inherit;border:1px solid #c5d1ca;background:#fff;color:#14261f;border-radius:8px;padding:10px 13px;cursor:pointer}button.p{background:#f2b705;border-color:#f2b705;font-weight:700}button.on{background:#14503c;color:#fff}button.d{color:#b3261e}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.list{display:grid;gap:8px}.list button{text-align:left}.row{display:flex;gap:8px;flex-wrap:wrap;margin:9px 0;align-items:center}
+input,select,textarea{font:inherit;border:1px solid #c5d1ca;border-radius:7px;padding:10px;box-sizing:border-box;background:#fff;color:#14261f;max-width:100%}.w{width:100%;margin:5px 0}
+.box{background:#fff;border:1px solid #d5ded9;border-radius:10px;padding:12px;margin:10px 0}.tw{overflow-x:auto}table{width:100%;border-collapse:collapse;background:#fff;font-variant-numeric:tabular-nums}
+th,td{border:1px solid #c5d1ca;padding:3px 4px;text-align:left;font-size:13px}td input{width:42px;padding:8px 2px;text-align:center}input.bad{border:2px solid #b3261e}
+.mut{color:#52665d;font-size:13px}.ok{color:#1d7a46;font-weight:700}.msg{color:#b3261e;font-weight:700}.code{font:700 18px monospace;letter-spacing:1px}#net{float:right;font-size:12px}
+@media print{header,.np{display:none!important}body{background:#fff}main{max-width:none;padding:0}th,td{font-size:12px;border-color:#000}}
+</style></head><body><header><span id="net"></span><h1 id="h1">Notes du lycée</h1><p id="h2">Saisie et transmission des notes</p></header><main id="m"></main>
+<script>
+"use strict";
+const URL_="https://weiuzyvrvppwhridfiit.supabase.co",KEY="sb_publishable_fGT2X_4YUYmF3KrN3AjUcQ_gf7Bgem3";
+const MAT=["Français","Maths","PC","SVT","Histoire-Géo","Anglais","Allemand","Philo","EPS"],ORD=["PREMIER","DEUXIÈME","TROISIÈME"];
+const $=i=>document.getElementById(i),M=$("m");
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let S={};try{S=JSON.parse(localStorage.getItem("notes_v1")||"{}");}catch(e){}
+const keep=()=>{try{localStorage.setItem("notes_v1",JSON.stringify(S));}catch(e){msg="Ce téléphone refuse d’enregistrer (navigation privée ?).";}};
+let msg="",V={p:"home"},C=null,imp=null,busy=false;
+async function api(a,p){
+  const r=await fetch(URL_+"/rest/v1/rpc/notes_api",{method:"POST",headers:{"Content-Type":"application/json",apikey:KEY},body:JSON.stringify({a,p})});
+  if(!r.ok)throw new Error("http "+r.status);return r.json();
+}
+const NONET="Pas de connexion Internet.";
+/* ---------- professeur ---------- */
+const P=()=>S.prof;
+const fkey=(c,t)=>[P().annee,c,t].join("|");
+function sheet(c,t){
+  const k=fkey(c,t);S.f=S.f||{};const me=P().id+"|"+k;
+  return S.f[me]||(S.f[me]={nb:2,notes:{},dirty:false,queued:false});
+}
+const server=(c,t)=>(P().data.feuilles||[]).find(f=>f.classe===c&&f.trim===t);
+async function pull(){
+  const p=P();if(!p)return false;
+  const j=await api("prof",{id:p.id,pin:p.pin});
+  if(!j.ok){msg=j.msg;if(j.code){S.prof=null;V={p:"home"};keep();}return false;}
+  if(p.raz!==undefined&&p.raz!==j.raz)Object.keys(S.f||{}).forEach(k=>{if(k.startsWith(p.id+"|"))delete S.f[k];});p.raz=j.raz;
+  p.data=j;p.annee=j.annee;
+  (j.feuilles||[]).forEach(f=>{const s=sheet(f.classe,f.trim);
+    if(f.envoye){s.queued=false;s.dirty=false;}
+    if(!s.dirty){s.nb=f.nb;s.notes={};f.lignes.forEach(l=>s.notes[l.id]=l.v.slice());}});
+  keep();return true;
+}
+async function flush(){
+  if(!P()||busy)return;busy=true;let changed=false;
+  try{
+    for(const k of Object.keys(S.f||{})){
+      const s=S.f[k];if(!s.queued)continue;const[pid,annee,c,t]=k.split("|");
+      if(+pid!==P().id||annee!==P().annee)continue;
+      const j=await api("envoyer",{id:P().id,pin:P().pin,classe:+c,trim:+t,nb:s.nb,notes:s.notes});
+      s.queued=false;changed=true;
+      if(j.ok||j.deja){s.dirty=false;}else msg=j.msg;
+    }
+    if(changed){await pull();keep();}
+  }catch(e){}
+  busy=false;if(changed)draw();
+}
+const valid=v=>v===""||(/^\d{1,2}([.,]\d{1,2})?$/.test(v)&&parseFloat(v.replace(",","."))<=20);
+const cols=nb=>[...Array(nb).keys()].map(j=>["D"+(j+1),j]).concat([["Compo",3]]);
+function entry(cl,s,locked){
+  const C_=cols(s.nb);
+  return '<div class="tw"><table><tr><th>N°</th><th>Nom et prénom(s)</th><th>S.</th>'+C_.map(c=>`<th>${c[0]}</th>`).join("")+'</tr>'+cl.eleves.map((e,r)=>`<tr><td>${r+1}</td><td>${esc(e.n)}</td><td>${esc(e.s)}</td>`+C_.map(([n,j])=>{const v=(s.notes[e.id]||[])[j]||"";
+    return locked?`<td>${esc(v)}</td>`:`<td><input inputmode="decimal" maxlength="5" aria-label="${n} ${esc(e.n)}" data-e="${esc(e.id)}" data-j="${j}" value="${esc(v)}" class="${valid(v)?"":"bad"}"></td>`;}).join("")+'</tr>').join("")+'</table></div>';
+}
+/* ---------- releve (chef) ---------- */
+const info=f=>({top:[C.ecole.nom,"Année scolaire "+f.annee,"RELEVÉ DE NOTES DU "+ORD[f.trim-1]+" TRIMESTRE","Classe : "+f.classe,"Prof : "+f.prof,"Matière : "+f.matiere],
+  head:["N° ordre","Nom et prénom(s)","Sexe",...[...Array(f.nb).keys()].map(j=>"Devoir "+(j+1)),"Compo"],
+  rows:f.lignes.map((l,i)=>[String(i+1),l.n,l.s,...l.v.slice(0,f.nb),l.v[3]])});
+const releve=f=>{const d=info(f);return d.top.map((x,i)=>i===2?`<h2 style="text-align:center">${esc(x)}</h2>`:`<div>${esc(x)}</div>`).join("")+'<div class="tw"><table><tr>'+d.head.map(x=>`<th>${x}</th>`).join("")+'</tr>'+d.rows.map(r=>'<tr>'+r.map(x=>`<td>${esc(x)}</td>`).join("")+'</tr>').join("")+'</table></div>';};
+/* ---------- fichiers Word ---------- */
+const CRC=(()=>{const t=[];for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+const crc=b=>{let c=~0;for(const x of b)c=CRC[(c^x)&255]^(c>>>8);return(~c)>>>0;};
+function zip(files){
+  const out=[],cen=[];let off=0;const te=new TextEncoder(),le=(n,l)=>Array.from({length:l},(_,i)=>(n>>>(8*i))&255);
+  for(const[name,text]of files){const nm=te.encode(name),d=te.encode(text),c=crc(d);
+    const h=[...le(0x04034b50,4),20,0,0,8,0,0,0,0,33,0,...le(c,4),...le(d.length,4),...le(d.length,4),...le(nm.length,2),0,0];
+    out.push(new Uint8Array(h),nm,d);
+    cen.push(new Uint8Array([...le(0x02014b50,4),20,0,20,0,0,8,0,0,0,0,33,0,...le(c,4),...le(d.length,4),...le(d.length,4),...le(nm.length,2),0,0,0,0,0,0,0,0,0,0,0,0,...le(off,4)]),nm);
+    off+=h.length+nm.length+d.length;}
+  const size=cen.reduce((a,b)=>a+b.length,0);
+  return new Blob([...out,...cen,new Uint8Array([...le(0x06054b50,4),0,0,0,0,...le(files.length,2),...le(files.length,2),...le(size,4),...le(off,4),0,0])],{type:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"});
+}
+function docx(list){
+  const x=s=>esc(s).replace(/&#39;/g,"'");
+  const para=(t,o={})=>`<w:p>${o.c?'<w:pPr><w:jc w:val="center"/></w:pPr>':""}<w:r>${o.b?"<w:rPr><w:b/></w:rPr>":""}<w:t xml:space="preserve">${x(t)}</w:t></w:r></w:p>`;
+  const body=list.map((f,n)=>{const d=info(f),W=[800,3800,700,...Array(f.nb+1).fill(Math.floor(4900/(f.nb+1)))];
+    const tr=(r,b)=>'<w:tr>'+(b?'<w:trPr><w:tblHeader/></w:trPr>':'')+r.map((v,i)=>`<w:tc><w:tcPr><w:tcW w:w="${W[i]}" w:type="dxa"/></w:tcPr>${para(v,{b})}</w:tc>`).join("")+'</w:tr>';
+    const bd=["top","left","bottom","right","insideH","insideV"].map(k=>`<w:${k} w:val="single" w:sz="4" w:color="000000"/>`).join("");
+    return (n?'<w:p><w:r><w:br w:type="page"/></w:r></w:p>':'')+d.top.map((t,i)=>para(t,{b:i===2||i===0,c:i===2})).join("")+`<w:tbl><w:tblPr><w:tblW w:w="${W.reduce((a,b)=>a+b)}" w:type="dxa"/><w:tblBorders>${bd}</w:tblBorders></w:tblPr><w:tblGrid>${W.map(w=>`<w:gridCol w:w="${w}"/>`).join("")}</w:tblGrid>${tr(d.head,true)}${d.rows.map(r=>tr(r)).join("")}</w:tbl>`;}).join("");
+  return zip([["[Content_Types].xml",'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
+    ["_rels/.rels",'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
+    ["word/document.xml",`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="850" w:bottom="850" w:left="850"/></w:sectPr></w:body></w:document>`]]);
+}
+function download(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name.replace(/[^\p{L}\p{N} ._-]/gu," ");document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
+/* ---------- import Word ---------- */
+async function unzip(buf,want){
+  const d=new DataView(buf),u=new Uint8Array(buf);let e=u.length-22;while(e>=0&&d.getUint32(e,true)!==0x06054b50)e--;
+  if(e<0)throw new Error("zip");let p=d.getUint32(e+16,true);const n=d.getUint16(e+10,true);
+  for(let i=0;i<n;i++){const meth=d.getUint16(p+10,true),cs=d.getUint32(p+20,true),nl=d.getUint16(p+28,true),xl=d.getUint16(p+30,true),cl=d.getUint16(p+32,true),lo=d.getUint32(p+42,true);
+    if(new TextDecoder().decode(u.slice(p+46,p+46+nl))===want){const s=lo+30+d.getUint16(lo+26,true)+d.getUint16(lo+28,true),raw=u.slice(s,s+cs);
+      return meth===0?new TextDecoder().decode(raw):await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();}
+    p+=46+nl+xl+cl;}
+  throw new Error("zip");
+}
+const sexe=v=>/^\s*f/i.test(v)?"F":/^\s*[mg]/i.test(v)?"M":"";
+async function readDocx(file){
+  const x=new DOMParser().parseFromString(await unzip(await file.arrayBuffer(),"word/document.xml"),"application/xml");
+  const txt=el=>[...el.getElementsByTagName("w:p")].map(p=>[...p.getElementsByTagName("w:t")].map(t=>t.textContent).join("")).join(" ").replace(/\s+/g," ").trim();
+  const out=[];let cls="";
+  for(const el of x.getElementsByTagName("w:body")[0].children){
+    if(el.tagName==="w:p"){const t=[...el.getElementsByTagName("w:t")].map(t=>t.textContent).join("");const m=t.match(/classe\s*:?\s*([^.…:]{1,20})/i);if(m&&m[1].trim())cls=m[1].trim();}
+    if(el.tagName==="w:tbl"){
+      const R=[...el.getElementsByTagName("w:tr")].map(tr=>[...tr.getElementsByTagName("w:tc")].map(txt));
+      const h=R.findIndex(r=>r.some(c=>/^noms?\b/i.test(c)));if(h<0)continue;
+      const iN=R[h].findIndex(c=>/^noms?\b/i.test(c)),iP=R[h].findIndex((c,i)=>i!==iN&&/^pr[ée]nom/i.test(c)),iS=R[h].findIndex(c=>/^(sexe|genre|s\.?$)/i.test(c));
+      const el_=R.slice(h+1).map(r=>({n:[r[iN],iP>=0?r[iP]:""].filter(Boolean).join(" ").trim(),s:iS>=0?sexe(r[iS]||""):""})).filter(e=>e.n.length>1);
+      if(el_.length){const last=out[out.length-1];if(last&&last.nom===cls)last.eleves.push(...el_);else out.push({nom:cls,eleves:el_});}
+    }
+  }
+  return out;
+}
+const readText=t=>t.split(/\n/).map(l=>l.trim()).filter(Boolean).map(l=>{const m=l.match(/^(?:\d+[.)\s]+)?(.*?)(?:[\s;,\t]+([FMG]))?$/i);return{n:m[1].replace(/[;,\t]+$/,"").trim(),s:sexe(m[2]||"")};}).filter(e=>e.n.length>1);
+/* ---------- chef ---------- */
+async function chef(a,p={}){
+  msg="";
+  try{const j=await api(a,Object.assign({licence:S.lic},p));
+    if(!j.ok){msg=j.msg;return false;}
+    if(j.nouveau){V={p:"activer"};return false;}
+    C=j;return true;
+  }catch(e){msg=NONET;return false;}
+}
+const back=(p,l)=>`<p class="np"><button data-go="${p}">◀ ${l}</button></p>`;
+const tri=()=>'<div class="row np">'+[1,2,3].map(n=>`<button data-tri="${n}" class="${V.t===n?"on":""}">Trimestre ${n}</button>`).join("")+'</div>';
+function draw(){
+  let h="";const pr=P();
+  $("net").textContent=navigator.onLine?"● Connecté":"○ Sans connexion";
+  $("h1").textContent=C&&V.chef?C.ecole.nom:pr&&V.prof?pr.data.ecole:S.ec?S.ec.nom:"Notes du lycée";
+  if(V.p==="home"){
+    h=(pr?`<h2>Bonjour</h2><div class="list"><button class="p" data-go="classes">${esc(pr.data.nom)} · ${esc(pr.data.matiere)}<br>Ouvrir mes classes</button><button data-go="out">Changer de professeur</button></div>`
+      :S.ec?'<h2>Choisissez votre matière</h2><div class="grid">'+[...new Set(S.ec.profs.map(p=>p.matiere))].map(m=>`<button data-mat="${esc(m)}">${esc(m)}</button>`).join("")+'</div>'+(S.ec.profs.length?'':'<p class="box">Le chef d’établissement n’a pas encore ajouté de professeurs.</p>')+'<div class="row"><button data-go="refresh">Actualiser</button><button data-go="other">Autre établissement</button></div>'
+      :'<h2>Professeur</h2><div class="box"><label for="ec">Code de votre établissement</label><input id="ec" class="w code" maxlength="8" autocapitalize="characters"><button class="p" data-do="ecole">Continuer</button></div>')
+      +'<h2>Administration</h2><p><button data-go="chef">Chef d’établissement</button></p>';
+  }else if(V.p==="profs")h=back("home","Matières")+`<h2>${esc(V.m)} : choisissez votre nom</h2><div class="list">`+S.ec.profs.filter(p=>p.matiere===V.m).map(p=>`<button data-prof="${p.id}">${esc(p.nom)}</button>`).join("")+'</div>';
+  else if(V.p==="pin")h=back("profs","Retour")+`<div class="box"><h2>${esc(S.ec.profs.find(p=>p.id===V.id).nom)}</h2><label for="pin">Votre code secret</label><input id="pin" class="w code" maxlength="6" autocapitalize="characters" autocomplete="off"><button class="p" data-do="login">Entrer</button></div>`;
+  else if(V.p==="classes")h=back("home","Accueil")+'<h2>Vos classes</h2><div class="list">'+(pr.data.classes.map(c=>`<button data-cl="${c.id}">${esc(c.nom)} · ${c.eleves.length} élèves</button>`).join("")||'<p class="box">Aucune classe ne vous est encore attribuée.</p>')+'</div><p class="np"><button data-go="sync">Actualiser</button></p>';
+  else if(V.p==="saisie"){const cl=pr.data.classes.find(c=>c.id===V.c);
+    if(!cl){V.p="classes";return draw();}
+    const s=sheet(V.c,V.t),f=server(V.c,V.t),sent=f&&f.envoye,locked=sent||s.queued;
+    h=back("classes","Vos classes")+`<h2>${esc(cl.nom)} · ${esc(pr.data.matiere)}</h2>`+tri()
+    +(locked?'':'<div class="row">Nombre de devoirs : '+[1,2,3].map(x=>`<button data-nb="${x}" class="${s.nb===x?"on":""}">${x}</button>`).join("")+'</div>')
+    +entry(cl,s,locked)
+    +(sent?'<p class="ok">Envoyé au chef d’établissement. Notes verrouillées.</p>':s.queued?'<p class="ok">Validé. L’envoi partira dès le retour de la connexion : gardez ce téléphone et ouvrez l’application une fois connecté.</p><button data-do="cancel">Annuler et corriger</button>'
+    :'<p class="mut">Vos notes sont gardées sur ce téléphone pendant la saisie.</p>'+(V.ask?`<div class="box"><p>${esc(V.ask)}</p><button class="p" data-do="send">Oui, valider</button> <button data-do="no">Continuer la saisie</button></div>`:'<button class="p" data-do="val">Valider</button>'));
+  }else if(V.p==="lic")h=back("home","Accueil")+'<div class="box"><h2>Chef d’établissement</h2><label for="lic">Code de l’établissement (12 caractères)</label><input id="lic" class="w code" maxlength="16" autocapitalize="characters"><button class="p" data-do="lic">Entrer</button></div>';
+  else if(V.p==="activer")h=back("out_chef","Retour")+'<div class="box"><h2>Première utilisation</h2><label for="en">Nom de l’établissement</label><input id="en" class="w" maxlength="80" placeholder="Lycée municipal de …"><label for="an">Année scolaire</label><input id="an" class="w" value="2026-2027"><button class="p" data-do="activer">Créer</button></div>';
+  else if(V.p==="chef"){const e=C.ecole;
+    h=back("home","Accueil")+`<div class="box">Code à donner aux professeurs : <span class="code">${esc(e.code)}</span><br><span class="mut">Année ${esc(e.annee)} · abonnement jusqu’au ${new Date(e.expire).toLocaleDateString("fr-FR")}</span></div>
+    <div class="list"><button data-go="recu">Notes reçues (${C.feuilles.length})</button><button data-go="classesC">Classes et listes d’élèves (${C.classes.length})</button><button data-go="profsC">Professeurs et codes (${C.profs.length})</button><button data-go="param">Nom et année scolaire</button></div>${e.code==="DEMO26"?'<div class="box"><p><b>Démonstration</b> : n’utilisez que des noms fictifs.</p><button class="d" data-do="raz">Remettre la démonstration à zéro</button></div>':""}<p><button data-go="out_chef">Se déconnecter</button></p>`;
+  }else if(V.p==="param")h=back("chef","Retour")+`<div class="box"><label for="en">Nom</label><input id="en" class="w" value="${esc(C.ecole.nom)}"><label for="an">Année scolaire</label><input id="an" class="w" value="${esc(C.ecole.annee)}"><button class="p" data-do="maj">Enregistrer</button></div>`;
+  else if(V.p==="classesC"){
+    h=back("chef","Retour")+'<h2>Importer une liste</h2><div class="box"><label for="file">Fichier Word (.docx) avec un tableau : Nom et prénom(s), Sexe</label><input id="file" type="file" class="w" accept=".docx"><p class="mut">Ou collez un élève par ligne, suivi de F ou M.</p><textarea id="txt" class="w" rows="3"></textarea><button data-do="text">Lire la liste collée</button></div>';
+    if(imp)h+=imp.map((c,i)=>`<div class="box"><label>Nom de la classe</label><input class="w" data-imp="${i}" value="${esc(c.nom)}" placeholder="4e A"><p>${c.eleves.length} élèves : ${esc(c.eleves.slice(0,3).map(e=>e.n+(e.s?" ("+e.s+")":"")).join(", "))}…</p><button class="p" data-save="${i}">Enregistrer cette classe</button></div>`).join("");
+    h+='<h2>Vos classes</h2>'+(C.classes.map(c=>`<div class="box row"><b>${esc(c.nom)}</b> · ${c.n} élèves <button class="d" data-delc="${c.id}">Supprimer</button></div>`).join("")||'<p class="mut">Aucune classe pour le moment.</p>');
+  }else if(V.p==="profsC"){
+    h=back("chef","Retour")+'<div class="box"><h3>Ajouter un professeur</h3><input id="pn" class="w" placeholder="Nom et prénom(s)" maxlength="60"><select id="pm" class="w">'+MAT.map(m=>`<option>${m}</option>`).join("")+'<option value="">Autre matière…</option></select><input id="pa" class="w" placeholder="Si autre, écrivez la matière"><button class="p" data-do="addp">Ajouter</button></div>'
+    +C.profs.map(p=>`<div class="box"><b>${esc(p.nom)}</b> · ${esc(p.matiere)}<br>Code secret : <span class="code">${esc(p.pin)}</span><div class="row">${C.classes.map(c=>`<label><input type="checkbox" data-aff="${p.id}" value="${c.id}" ${p.classes.includes(c.id)?"checked":""}> ${esc(c.nom)}</label>`).join("")||'<span class="mut">Importez d’abord les classes.</span>'}</div><div class="row"><button data-pinr="${p.id}">Nouveau code</button><button class="d" data-delp="${p.id}">Supprimer</button></div></div>`).join("");
+  }else if(V.p==="recu"){
+    const L=C.feuilles.filter(f=>f.trim===V.t&&f.annee===C.ecole.annee);
+    const missing=[];C.profs.forEach(p=>p.classes.forEach(id=>{const c=C.classes.find(c=>c.id===id);if(c&&!L.some(f=>f.classe===c.nom&&f.matiere===p.matiere))missing.push(c.nom+" · "+p.matiere+" · "+p.nom);}));
+    h=back("chef","Retour")+'<h2>Notes reçues</h2>'+tri()+'<div class="row"><button data-go="reload">Actualiser</button>'+(L.length?'<button class="p" data-do="all">Tout en un fichier Word</button>':'')+'</div><div class="list">'
+    +L.map(f=>`<button data-open="${f.id}"><b>${esc(f.classe)} · ${esc(f.matiere)}</b><br><span class="mut">${esc(f.prof)} · reçu le ${new Date(f.envoye).toLocaleString("fr-FR")}</span></button>`).join("")+'</div>'
+    +(missing.length?'<h3>En attente</h3>'+missing.map(x=>`<div class="mut">${esc(x)}</div>`).join(""):L.length?'':'<p class="box">Aucune note reçue pour ce trimestre.</p>');
+  }else if(V.p==="voir"){const f=C.feuilles.find(f=>f.id===V.f);
+    if(!f){V.p="recu";return draw();}
+    h=back("recu","Notes reçues")+releve(f)+'<div class="row np"><button class="p" data-do="word">Fichier Word</button><button class="p" data-do="pdf">PDF</button><button data-do="reopen">Rouvrir pour correction</button></div><p class="mut np">Pour le PDF, choisissez « Enregistrer au format PDF » dans la fenêtre d’impression.</p>';
+  }
+  M.innerHTML=h+(msg?`<p class="msg np" role="alert">${esc(msg)}</p>`:"");
+}
+async function loadEcole(code){
+  const j=await api("ecole",{code});if(!j.ok){msg=j.msg;return;}S.ec=j;keep();
+}
+M.addEventListener("input",e=>{const x=e.target;
+  if(x.dataset.imp!==undefined){imp[+x.dataset.imp].nom=x.value;return;}
+  if(x.dataset.e===undefined)return;
+  const s=sheet(V.c,V.t),v=x.value.trim();(s.notes[x.dataset.e]||(s.notes[x.dataset.e]=["","","",""]))[+x.dataset.j]=v;s.dirty=true;x.classList.toggle("bad",!valid(v));keep();});
+M.addEventListener("change",async e=>{const x=e.target;
+  if(x.id==="file"&&x.files[0]){msg="";try{imp=await readDocx(x.files[0]);if(!imp.length)msg="Aucun tableau avec une colonne « Nom » trouvé dans ce fichier.";}catch(err){imp=null;msg="Fichier illisible. Enregistrez-le au format Word .docx.";}draw();}
+  if(x.dataset.aff){const id=+x.dataset.aff,cl=[...M.querySelectorAll(`[data-aff="${id}"]:checked`)].map(c=>+c.value);await chef("affecter",{id,classes:cl});draw();}
+});
+M.addEventListener("click",async e=>{
+  const b=e.target.closest("button");if(!b)return;const d=b.dataset;msg="";b.disabled=true;
+  try{
+    if(d.go){const g=d.go;V.ask="";
+      if(g==="out"){const waiting=Object.values(S.f||{}).some(s=>s.dirty);if(waiting&&!confirm("Des notes ne sont pas encore envoyées. Elles restent sur ce téléphone. Continuer ?")){}else{S.prof=null;keep();V={p:"home"};}}
+      else if(g==="other"){S.ec=null;keep();V={p:"home"};}
+      else if(g==="refresh"){await loadEcole(S.ec.code);V={p:"home"};}
+      else if(g==="chef"&&!V.chef){if(S.lic&&await chef("chef"))V={p:"chef",chef:true,t:1};else if(V.p!=="activer"){V={p:"lic",chef:true};}}
+      else if(g==="out_chef"){S.lic=null;C=null;imp=null;keep();V={p:"home"};}
+      else if(g==="sync"){if(!await pull()&&!msg)msg=NONET;}
+      else if(g==="classes"){V={p:"classes",prof:true,t:V.t||1};pull().then(ok=>{if(ok&&V.p==="classes")draw();}).catch(()=>{});}
+      else if(g==="reload"){await chef("chef");}
+      else if(g==="home")V={p:"home"};
+      else V.p=g;}
+    else if(d.mat){V={p:"profs",m:d.mat};}
+    else if(d.prof){V.id=+d.prof;V.p="pin";}
+    else if(d.cl){V.c=+d.cl;V.p="saisie";V.ask="";}
+    else if(d.tri){V.t=+d.tri;V.ask="";}
+    else if(d.nb){const s=sheet(V.c,V.t);s.nb=+d.nb;s.dirty=true;keep();}
+    else if(d.open){V.f=+d.open;V.p="voir";}
+    else if(d.save){const c=imp[+d.save];if(!c.nom.trim())msg="Écrivez le nom de la classe.";else if(await chef("classe",{nom:c.nom,eleves:c.eleves})){imp.splice(+d.save,1);if(!imp.length)imp=null;}}
+    else if(d.delc){if(confirm("Supprimer cette classe ? Les notes déjà reçues restent."))await chef("classe_del",{id:+d.delc});}
+    else if(d.delp){if(confirm("Supprimer ce professeur ?"))await chef("prof_del",{id:+d.delp});}
+    else if(d.pinr){if(confirm("Changer son code secret ?"))await chef("prof_pin",{id:+d.pinr});}
+    else switch(d.do){
+      case"ecole":await loadEcole($("ec").value);break;
+      case"login":{S.prof={id:V.id,pin:$("pin").value.trim().toUpperCase()};const j=await api("prof",{id:S.prof.id,pin:S.prof.pin});
+        if(!j.ok){msg=j.msg;S.prof=null;}else{S.prof.data=j;S.prof.annee=j.annee;await pull();V={p:"classes",prof:true,t:1};}break;}
+      case"val":{const cl=P().data.classes.find(c=>c.id===V.c),s=sheet(V.c,V.t);let empty=0,bad=0,total=0;
+        cl.eleves.forEach(el=>cols(s.nb).forEach(([n,j])=>{total++;const v=(s.notes[el.id]||[])[j]||"";if(!v)empty++;else if(!valid(v))bad++;}));
+        if(bad)msg="Corrigez les notes encadrées en rouge (de 0 à 20).";else if(empty===total)msg="Saisissez au moins une note.";
+        else V.ask=(empty?empty+" case(s) vide(s). ":"")+"Après validation, vous ne pourrez plus modifier ces notes. Valider ?";break;}
+      case"send":{const s=sheet(V.c,V.t);s.queued=true;s.dirty=true;keep();V.ask="";draw();await flush();break;}
+      case"cancel":sheet(V.c,V.t).queued=false;keep();break;
+      case"no":V.ask="";break;
+      case"lic":S.lic=$("lic").value.trim();if(await chef("chef")){keep();V={p:"chef",chef:true,t:1};}else if(V.p==="activer")keep();else S.lic=null;break;
+      case"activer":if(await chef("activer",{nom:$("en").value,annee:$("an").value})){V={p:"chef",chef:true,t:1};}break;
+      case"raz":if(confirm("Effacer les essais et revenir au départ ?")&&await chef("demo_reset")){imp=null;V.t=1;}break;
+      case"maj":if(await chef("ecole_maj",{nom:$("en").value,annee:$("an").value}))V.p="chef";break;
+      case"addp":{const m=$("pm").value||$("pa").value.trim();await chef("prof_add",{nom:$("pn").value,matiere:m});break;}
+      case"text":{const l=readText($("txt").value);if(l.length)imp=[{nom:"",eleves:l}];else msg="Liste vide.";break;}
+      case"word":{const f=C.feuilles.find(f=>f.id===V.f);download(docx([f]),`Releve ${f.classe} ${f.matiere} T${f.trim}.docx`);break;}
+      case"all":{const L=C.feuilles.filter(f=>f.trim===V.t&&f.annee===C.ecole.annee);download(docx(L),`Releves trimestre ${V.t}.docx`);break;}
+      case"pdf":print();break;
+      case"reopen":if(confirm("Permettre au professeur de corriger ?")&&await chef("rouvrir",{id:V.f}))V.p="recu";break;
+    }
+  }catch(err){msg=NONET;if(S.prof&&!S.prof.data)S.prof=null;}
+  draw();if(d.go||d.cl||d.open)scrollTo(0,0);
+});
+addEventListener("online",()=>{draw();flush();});addEventListener("offline",()=>draw());
+setInterval(flush,20000);
+if("serviceWorker"in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js");
+draw();flush();
+</script></body></html>
